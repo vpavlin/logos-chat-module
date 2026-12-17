@@ -111,7 +111,7 @@ pub(crate) fn initialize() -> Result<ModuleState, InitError> {
     // default (see `LIBCHAT_PERSISTENCE_ENABLED`): DirectV1 has no reload path yet, so an
     // in-memory store is honest about conversations not surviving a restart. The
     // SQLCipher path stays here, behind the switch, for when reload lands.
-    let storage = if LIBCHAT_PERSISTENCE_ENABLED {
+    let mut storage = if LIBCHAT_PERSISTENCE_ENABLED {
         let db_path = format!("{persistence_path}/identity.db");
         SqliteStore::new(StorageConfig::Encrypted {
             path: db_path,
@@ -156,7 +156,11 @@ pub(crate) fn initialize() -> Result<ModuleState, InitError> {
     let registry_url = registry_url(env_override(REGISTRY_URL_ENV));
     tracing::info!("contact registry: {registry_url}");
     let auth = HttpAuthClient::new(&registry_url);
-    let start = start_installation(&chat_db, auth.clone())?;
+    let start = start_installation(
+        &chat_db,
+        auth.clone(),
+        LIBCHAT_PERSISTENCE_ENABLED.then_some(&mut storage),
+    )?;
     let transport = SdkDelivery::new(
         inbound_rx,
         reports_rx,
@@ -298,7 +302,12 @@ struct Start<P> {
 /// revoked because a new conversation adds every installation the log
 /// endorses, and fails when one has no key package left on the registry.
 /// Neither is needed once an installation survives a restart.
-fn start_installation<P>(chat_db: &rusqlite::Connection, provider: P) -> Result<Start<P>, InitError>
+fn start_installation<P>(
+    chat_db: &rusqlite::Connection,
+    provider: P,
+    // `Some` keeps the installation in this store across launches; `None` replaces it each launch.
+    mut storage: Option<&mut SqliteStore>,
+) -> Result<Start<P>, InitError>
 where
     P: AccountProvider + AccountPublisher + Clone,
 {
@@ -329,6 +338,18 @@ where
         Err(e) => return Err(InitError::Internal(format!("read account log failed: {e}"))),
     };
 
+    // With persistence on, the installation is kept in `identity.db` beside the MLS state
+    // that names it as a group member: reuse it, and neither revoke it nor endorse a new
+    // one, or every group it is in would see its messages under an unknown signer.
+    if let Some(storage) = storage.as_deref() {
+        let stored = Installation::load(storage)
+            .map_err(|e| InitError::Internal(format!("read installation from identity.db failed: {e}")))?;
+        if let Some(installation) = stored {
+            tracing::info!("reusing the installation kept in identity.db");
+            return Ok(Start { installation, account, name });
+        }
+    }
+
     let pending = PendingInstallation::generate();
     let key = Ed25519VerifyingKey::from_canonical_slice(&pending.endorsement_request())
         .map_err(|e| InitError::Internal(format!("read installation key failed: {e}")))?;
@@ -338,8 +359,16 @@ where
         .endorse_chat_signer(&key)
         .publish()
         .map_err(|e| InitError::Internal(format!("publish account failed: {e}")))?;
+    let installation = pending.complete(addr);
+    if let Some(storage) = storage.as_deref_mut() {
+        // Only after the endorsement is published (see `Installation::save`).
+        installation
+            .save(storage)
+            .map_err(|e| InitError::Internal(format!("keep installation in identity.db failed: {e}")))?;
+        tracing::info!("made a new installation and kept it in identity.db");
+    }
     Ok(Start {
-        installation: pending.complete(addr),
+        installation,
         account,
         name,
     })
@@ -1319,7 +1348,7 @@ mod tests {
         let chat_db = persistence::open(&dir.path().join("chat.db"), KEY).unwrap();
         let registry = Registry::default();
 
-        let mut first = start_installation(&chat_db, registry.clone()).unwrap();
+        let mut first = start_installation(&chat_db, registry.clone(), None).unwrap();
         let addr = first.account.addr();
         first
             .account
@@ -1330,7 +1359,7 @@ mod tests {
         let (endorsed, revoked) = chat_signers(&registry, &addr);
         assert_eq!((endorsed.len(), revoked.len()), (1, 0));
 
-        let second = start_installation(&chat_db, registry.clone()).unwrap();
+        let second = start_installation(&chat_db, registry.clone(), None).unwrap();
 
         assert_eq!(second.account.addr(), addr);
         assert_eq!(second.installation.account(), &addr);
@@ -1341,7 +1370,7 @@ mod tests {
         assert_ne!(now_endorsed, endorsed);
 
         // The log now holds a revoke, and the next one still names the right entry.
-        start_installation(&chat_db, registry.clone()).unwrap();
+        start_installation(&chat_db, registry.clone(), None).unwrap();
         let (last_endorsed, last_revoked) = chat_signers(&registry, &addr);
         assert_eq!(last_revoked, [endorsed, now_endorsed].concat());
         assert_eq!(last_endorsed.len(), 1);
@@ -1349,14 +1378,48 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_with_a_kept_store_keeps_its_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat_db = persistence::open(&dir.path().join("chat.db"), KEY).unwrap();
+        let mut store = SqliteStore::new(StorageConfig::Encrypted {
+            path: dir.path().join("identity.db").to_string_lossy().into_owned(),
+            key: KEY.to_owned(),
+        })
+        .unwrap();
+        let registry = Registry::default();
+
+        let first = start_installation(&chat_db, registry.clone(), Some(&mut store)).unwrap();
+        let addr = first.account.addr();
+        let signer_of = |i: &Installation| {
+            let d = format!("{i:?}");
+            d[d.find("signer:").unwrap()..].split(')').next().unwrap().to_owned()
+        };
+        let first_signer = signer_of(&first.installation);
+        let (endorsed, revoked) = chat_signers(&registry, &addr);
+        assert_eq!((endorsed.len(), revoked.len()), (1, 0));
+        drop(first);
+        drop(store);
+
+        let mut store = SqliteStore::new(StorageConfig::Encrypted {
+            path: dir.path().join("identity.db").to_string_lossy().into_owned(),
+            key: KEY.to_owned(),
+        })
+        .unwrap();
+        let second = start_installation(&chat_db, registry.clone(), Some(&mut store)).unwrap();
+        assert_eq!(second.account.addr(), addr);
+        assert_eq!(signer_of(&second.installation), first_signer);
+        assert_eq!(chat_signers(&registry, &addr), (endorsed, Vec::new()));
+    }
+
+    #[test]
     fn a_launch_that_cannot_publish_keeps_the_account_it_made() {
         let dir = tempfile::tempdir().unwrap();
         let chat_db = persistence::open(&dir.path().join("chat.db"), KEY).unwrap();
 
-        assert!(start_installation(&chat_db, Unreachable).is_err());
+        assert!(start_installation(&chat_db, Unreachable, None).is_err());
         let seed = persistence::account_seed(&chat_db).unwrap().expect("kept");
 
-        let start = start_installation(&chat_db, Registry::default()).unwrap();
+        let start = start_installation(&chat_db, Registry::default(), None).unwrap();
         let kept = AccountAddr::from(&Ed25519SigningKey::from_seed(&seed).verifying_key());
         assert_eq!(start.account.addr(), kept);
     }
