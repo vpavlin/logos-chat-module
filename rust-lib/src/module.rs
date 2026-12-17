@@ -49,7 +49,7 @@ pub(crate) type Client =
 /// reload DirectV1 state. The module's own state in `chat.db` persists
 /// regardless, so a conversation from a previous session reads back as history
 /// only.
-pub(crate) const LIBCHAT_PERSISTENCE_ENABLED: bool = false;
+pub(crate) const LIBCHAT_PERSISTENCE_ENABLED: bool = true;
 
 // ── Delivery state ──────────────────────────────────────────────────────────
 
