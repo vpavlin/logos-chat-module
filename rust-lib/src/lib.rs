@@ -73,7 +73,7 @@ const ERR_LOCK_POISONED: &str = "internal error: module lock poisoned";
 #[derive(Default)]
 struct ChatModuleImpl;
 
-impl ChatModule for ChatModuleImpl {
+impl ChatModulePersistModule for ChatModuleImpl {
     fn init(&mut self, config: ChatConfig) -> Result<Value, String> {
         panic_hook::install_once();
         logging::install_once(config.log_level.as_deref().unwrap_or_default());

@@ -9,7 +9,7 @@
 ; (docs/lidl2rst.py renders them), so keep them true of the implementation.
 ;
 ; The record types below are the contract's source of truth for wire shapes.
-module chat_module {
+module chat_module_persist {
   version "0.4.1"
   description "Chat module for Logos: e2e-encrypted conversations over delivery_module."
   category "chat"
