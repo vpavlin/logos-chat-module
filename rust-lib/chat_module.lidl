@@ -239,6 +239,15 @@ module chat_module_persist {
   ; not that delivery sent it or that any peer received it. Fails on an unknown
   ; convo_id.
   method send_message(convo_id: tstr, content: tstr) -> result
+  ; Publish a ContentFrame (LIP 240: domain_id, tag, payload) to the
+  ; conversation, under the same encryption and membership as its messages.
+  ; For apps that share data through a conversation, such as a document's
+  ; edits. payload is the frame's bytes in base64, at most 96 KiB decoded;
+  ; domain_id and tag are positive 32-bit integers. A frame is not a message:
+  ; it is not recorded, get_messages does not list it, and it raises no
+  ; message_sent. Members receive it as frame_received. Success means it was
+  ; handed to delivery_module. Fails on an unknown or history_only convo_id.
+  method send_frame(convo_id: tstr, domain_id: int, tag: int, payload: tstr) -> result
   ; Label a conversation for this installation; empty clears the label. Local
   ; only — unlike a group's name, no other member sees it. Raises
   ; conversation_updated. Fails on an unknown convo_id.
@@ -258,6 +267,10 @@ module chat_module_persist {
   ; An inbound message was decrypted and recorded.
   ; sender: the sender's account address, which its account's log vouches for.
   event message_received(convo_id: tstr, content: tstr, timestamp_ms: int, sender: tstr)
+  ; A member sent a ContentFrame (see send_frame) to the conversation. It is
+  ; not recorded; whoever needs it must take it from this event.
+  ; payload: the frame's bytes in base64. sender: as in message_received.
+  event frame_received(convo_id: tstr, domain_id: int, tag: int, payload: tstr, timestamp_ms: int, sender: tstr)
   ; A message this installation sent was published and recorded.
   ; message_id: the chat core's id for it, as get_messages reports it.
   event message_sent(convo_id: tstr, content: tstr, timestamp_ms: int, message_id: tstr)

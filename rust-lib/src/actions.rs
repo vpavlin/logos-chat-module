@@ -966,6 +966,36 @@ pub(crate) fn send_message(convo_id: &str, content: &str) -> Result<(), CoreErro
     Ok(())
 }
 
+/// Publish a ContentFrame (see [`crate::frame`]) to the conversation. Frames
+/// are app data riding the conversation's encryption and membership: they are
+/// not recorded as messages and raise no message_sent.
+pub(crate) fn send_frame(
+    convo_id: &str,
+    domain_id: i64,
+    tag: i64,
+    payload_b64: &str,
+) -> Result<(), CoreError> {
+    let bad = |m: &str| CoreError::Internal(m.to_owned());
+    let domain_id = u32::try_from(domain_id)
+        .ok()
+        .filter(|d| *d > 0)
+        .ok_or_else(|| bad("domain_id must be a positive 32-bit integer"))?;
+    let tag = u32::try_from(tag)
+        .ok()
+        .filter(|t| *t > 0)
+        .ok_or_else(|| bad("tag must be a positive 32-bit integer"))?;
+    let payload =
+        crate::frame::b64_decode(payload_b64).ok_or_else(|| bad("payload is not base64"))?;
+    if payload.len() > crate::frame::MAX_PAYLOAD {
+        return Err(bad("payload is over 96 KiB"));
+    }
+    check_live(convo_id)?;
+    let bytes = crate::frame::encode(&crate::frame::ContentFrame { domain_id, tag, payload });
+    with_client(|client| client.send_message(convo_id, &bytes))??;
+    tracing::info!("sent frame {domain_id}/{tag} of {} bytes to {convo_id}", bytes.len());
+    Ok(())
+}
+
 pub(crate) fn set_conversation_nickname(convo_id: &str, nickname: &str) -> Result<(), CoreError> {
     with_display_mut(|d| {
         let session = d.state.chats.get_mut(convo_id).ok_or(CoreError::NotFound)?;
@@ -1132,6 +1162,29 @@ pub(crate) fn record_message_received(
     account: &str,
     installation: &str,
 ) {
+    if let Some(f) = crate::frame::decode(content) {
+        let live = with_display(|d| {
+            !d.state.deleted.contains(convo_id) && d.state.chats.contains_key(convo_id)
+        });
+        if live {
+            tracing::info!(
+                "received frame {}/{} of {} bytes in {convo_id} from {}",
+                f.domain_id,
+                f.tag,
+                f.payload.len(),
+                short_label(account)
+            );
+            crate::emit_frame_received(
+                convo_id,
+                i64::from(f.domain_id),
+                i64::from(f.tag),
+                &crate::frame::b64_encode(&f.payload),
+                now_ms() as i64,
+                account,
+            );
+        }
+        return;
+    }
     with_display_mut(|d| {
         if d.state.deleted.contains(convo_id) {
             return;

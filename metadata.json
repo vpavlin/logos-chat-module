@@ -1,7 +1,7 @@
 {
   "name": "chat_module_persist",
   "display_name": "Chat Module (persistence test)",
-  "version": "0.4.2-dev.2",
+  "version": "0.4.2-dev.3",
   "description": "Chat module for Logos",
   "author": "vpavlin (test build of logos-chat #398/#405/#409)",
   "type": "core",

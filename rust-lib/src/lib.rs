@@ -35,6 +35,7 @@
 mod actions;
 mod delivery;
 mod display_name;
+mod frame;
 mod inbound;
 mod logging;
 mod module;
@@ -194,6 +195,18 @@ impl ChatModulePersistModule for ChatModuleImpl {
 
     fn send_message(&mut self, convo_id: String, content: String) -> Result<Value, String> {
         actions::send_message(&convo_id, &content)
+            .map(|()| Value::Null)
+            .map_err(|e| e.to_string())
+    }
+
+    fn send_frame(
+        &mut self,
+        convo_id: String,
+        domain_id: i64,
+        tag: i64,
+        payload: String,
+    ) -> Result<Value, String> {
+        actions::send_frame(&convo_id, domain_id, tag, &payload)
             .map(|()| Value::Null)
             .map_err(|e| e.to_string())
     }
